@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Self-Healing Network</title>
+<style>
+:root{color-scheme:dark;--bg:#111217;--p:#181b1f;--l:#2c3036;--t:#d8d9da;--m:#8e9297;--g:#34d058;--y:#ffb020;--r:#ff4d5e;--c:#22cfee}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:13px system-ui,"Segoe UI",sans-serif}
+header{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:14px 12px 4px}h1{margin:0;font-size:18px}
+main{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;padding:8px}
+section{background:var(--p);border:1px solid var(--l);border-radius:4px;padding:10px;min-width:0;grid-column:span 2}
+.w4{grid-column:span 4}.w3{grid-column:span 3}.w6{grid-column:span 6}
+h2{margin:0 0 8px;font-size:12px;color:var(--m)}
+@media(max-width:900px){main section{grid-column:1/-1}}
+svg{width:100%;height:auto;display:block}svg text{fill:var(--t);font-size:12px;text-anchor:middle}svg .s{fill:var(--m);font-size:10px}
+.scroll{overflow:auto;max-height:280px}table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--l)}th{color:var(--m)}
+button{background:#2f6fed;color:#fff;border:0;border-radius:4px;padding:8px 14px;cursor:pointer;margin-right:8px}
+button.no{background:#3a3f47}.big{font-size:28px;font-weight:700}[hidden]{display:none}
+.hit{cursor:pointer}.blink{animation:k 1s infinite}@keyframes k{50%{opacity:.2}}
+@media(prefers-reduced-motion:reduce){.pkt{display:none}.blink{animation:none}}
+</style></head><body>
+<header><h1>Self-Healing Network · hybrid-shn</h1><span id="live">Memuat…</span></header>
+<main>
+<section><h2>Status jaringan</h2><div class="big" id="status">-</div><div id="path"></div></section>
+<section class="w4"><h2>Analisis insiden</h2><p id="diag">-</p><div id="conf"></div>
+<div id="pend" hidden><p id="ptext"></p><button id="ok">Terapkan</button><button class="no" id="no">Abaikan</button></div><p id="msg" role="status"></p></section>
+<section class="w4"><h2>Topologi jaringan</h2><div id="map"></div><div id="detail">Klik kabel router untuk detail.</div></section>
+<section><h2>Kesehatan link router</h2><div id="donut"></div><h2>Aksi terpasang</h2><div id="acts"></div></section>
+<section><h2 id="h_lat">Latensi (ms)</h2><div id="c_lat"></div></section>
+<section><h2 id="h_pps">Paket per detik ke server</h2><div id="c_pps"></div></section>
+<section><h2>Log aktivitas</h2><div class="scroll" id="log"></div></section>
+<section class="w6"><h2>Insiden</h2><div class="scroll"><table id="itab"></table></div></section>
+<section class="w3"><h2>Status link</h2><div class="scroll"><table id="ltab"></table></div></section>
+<section class="w3"><h2>Inventaris perangkat</h2><div class="scroll"><table id="ntab"></table></div></section>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+const esc=v=>String(v??'-').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const table=(h,rows)=>'<tr>'+h.map(x=>`<th>${x}</th>`).join('')+'</tr>'+(rows.map(r=>'<tr>'+r.map(x=>`<td>${esc(x)}</td>`).join('')+'</tr>').join('')||`<tr><td colspan="${h.length}">Belum ada data.</td></tr>`);
+const C={ok:'#22cfee',down:'#ff4d5e',slow:'#ffb020',ospf:'#ffb020',idle:'#4a4f57'};
+const N={pc1:[50,40,'10.0.1.2'],pc2:[50,115,'10.0.1.3'],pc3:[50,190,'10.0.1.4'],pc4:[50,265,'10.0.1.5'],sw1:[180,110,''],r1:[300,110,'10.0.1.1'],r2:[425,235,''],r3:[550,110,'10.0.2.1'],srv:[710,110,'10.0.2.2']};
+// a, b, interface a, interface b, kunci di link_status
+const L=[['sw1','r1','eth1','eth1',['r1-eth1']],['r1','r3','eth2','eth2',['r1-eth2','r3-eth2']],['r1','r2','eth3','eth1',['r1-eth3','r2-eth1']],['r2','r3','eth2','eth3',['r2-eth2','r3-eth3']],['r3','srv','eth1','',['r3-eth1']]];
+let S={},sig='',sel=null;
+
+// Hanya insiden AKTIF (bukan histori) yang menentukan warna peta, supaya
+// insiden lama berstatus CRITICAL/EXPIRED tidak membuat peta merah selamanya.
+const active=()=>S.active_incidents||[];
+const has=re=>active().some(i=>re.test(i.jenis));
+const floodHosts=()=>{const hs=new Set();active().filter(i=>/FLOOD/i.test(i.jenis||'')).forEach(i=>{const m=String(i.penyebab||'').match(/\bpc[134]\b/g);if(m)m.forEach(x=>hs.add(x))});return hs};
+function info(i){
+  const e=L[i][4].map(k=>(S.link_status||{})[k]).filter(Boolean);
+  const lats=e.map(x=>x.latency_ms).filter(v=>v!=null);
+  const lat=lats.length?Math.max(...lats):null;
+  const anyDown=e.some(x=>x.latency_ms==null&&/bermasalah/i.test(x.status));
+  const anyBad=e.some(x=>/down|putus|bermasalah/i.test(x.status));
+  let s=!e.length?'idle':anyDown?'down':anyBad?'slow':'ok';
+  if(i==1&&has(/LINK_DOWN/))s='down';
+  if(i==1&&has(/SLOW/))s='slow';
+  if(i==2&&has(/TIMER/))s='ospf';
+  return {s,lat,cost:e[0]?.cost};
+}
+const NAME={ok:'Normal',down:'Putus',slow:'Terganggu',ospf:'OSPF bermasalah',idle:'Tidak ada data'};
+
+function draw(links){
+  const backup=/cadang|r2/i.test(S.active_path||'');
+  const flood=has(/FLOOD/),limit=(S.active_actions||[]).some(a=>/RATE_LIMIT|BLOCK/.test(a.action));
+  const fhosts=floodHosts(),floodAll=flood&&!fhosts.size;
+  const key=JSON.stringify([links.map(l=>l.s),links.map(l=>l.lat>50?Math.round(l.lat):0),backup,flood,[...fhosts].sort(),limit]);
+  if(key==sig)return;sig=key;
+  let h='';
+  const line=(a,b,col,extra='')=>`<path d="M${N[a][0]} ${N[a][1]}L${N[b][0]} ${N[b][1]}" stroke="${col}" stroke-width="3" ${extra}/>`;
+  for(const p of ['pc1','pc2','pc3','pc4'])h+=line(p,'sw1',(floodAll||fhosts.has(p))?C.down:C.ok);
+  L.forEach(([a,b,ia,ib],i)=>{
+    const l=links[i],used=backup?i!=1:i!=2&&i!=3,col=l.s=='ok'&&!used?C.idle:C[l.s];
+    const [x1,y1]=N[a],[x2,y2]=N[b],at=f=>`x="${x1+(x2-x1)*f}" y="${y1+(y2-y1)*f-8}"`;
+    h+=`<g class="hit" data-i="${i}"><title>${a}–${b}</title>${line(a,b,'transparent','style="stroke-width:18"')}${line(a,b,col,l.s=='down'?'stroke-dasharray="8 6"':l.s=='ospf'?'class="blink"':'')}</g>`;
+    h+=`<text class="s" ${at(.22)}>${ia}</text><text class="s" ${at(.78)}>${ib}</text>`;
+    if(l.s!='ok'&&l.s!='idle')h+=`<text style="fill:${col}" ${at(.5)}>${l.s=='slow'&&l.lat>50?Math.round(l.lat)+' ms':NAME[l.s]}</text>`;
+  });
+  const dots=(names,n,dur,col,delay=0)=>{const p='M'+names.map(k=>N[k][0]+' '+N[k][1]).join('L');
+    for(let j=0;j<n;j++)h+=`<circle class="pkt" r="4" fill="${col}"><animateMotion dur="${dur}s" begin="-${(j*dur/n+delay).toFixed(2)}s" repeatCount="indefinite" path="${p}"/></circle>`};
+  const route=backup?['pc1','sw1','r1','r2','r3','srv']:['pc1','sw1','r1','r3','srv'];
+  const slow=!backup&&links[1].s=='slow';
+  dots(route,4,slow?10:4,slow?C.slow:C.ok);
+  if(flood)['pc1','pc2','pc3','pc4'].filter(p=>floodAll||fhosts.has(p)).forEach((p,k)=>dots([p,'sw1','r1'],limit?1:4,limit?3:1.2,C.down,k*.1));
+  for(const [n,[x,y,ip]] of Object.entries(N)){
+    if(n[0]=='r')h+=`<ellipse cx="${x}" cy="${y}" rx="28" ry="18" fill="#2479c9" stroke="#8fd0ff"/><path d="M${x-14} ${y}h28M${x} ${y-12}v24" stroke="#fff" stroke-width="3"/>`;
+    else if(n=='sw1')h+=`<rect x="${x-28}" y="${y-12}" width="56" height="24" rx="3" fill="#123a63" stroke="#6bb6ff"/><path d="M${x-18} ${y}h8m6 0h8m6 0h8" stroke="#34d058" stroke-width="5"/>`;
+    else if(n=='srv')h+=[-22,-4,14].map(d=>`<rect x="${x-20}" y="${y+d}" width="40" height="14" rx="2" fill="#123a63" stroke="#6bb6ff"/>`).join('');
+    else h+=`<rect x="${x-18}" y="${y-16}" width="36" height="25" rx="2" fill="#1b6fae" stroke="#8fd0ff"/><path d="M${x-10} ${y+15}h20M${x} ${y+9}v6" stroke="#8fd0ff" stroke-width="2"/>`;
+    h+=`<text x="${x}" y="${y+33}">${n}</text><text class="s" x="${x}" y="${y+45}">${ip}</text>`;
+  }
+  if(limit)h+=`<path d="M300 58l13 5v8q-2 9-13 14q-11-5-13-14v-8z" fill="#34d058"/><text x="345" y="75">Dibatasi</text>`;
+  $('map').innerHTML=`<svg viewBox="0 0 760 320" role="img" aria-label="Topologi jaringan">${h}</svg>`;
+}
+
+function chart(key,color){
+  const v=(S.history||[]).map(x=>+x[key]||0),m=Math.max(1,...v);
+  $('c_'+key.slice(0,3)).innerHTML=`<svg viewBox="0 0 300 90"><path d="M0 22H300M0 44H300M0 66H300M0 88H300" stroke="#2c3036"/><polyline fill="none" stroke="${color}" stroke-width="2" points="${v.map((y,i)=>i*300/Math.max(1,v.length-1)+','+(88-y/m*80)).join(' ')}"/></svg>Maks ${m.toFixed(1)}`;
+}
+
+function render(){
+  const links=L.map((_,i)=>info(i)),ok=links.filter(l=>l.s=='ok').length,bad=links.filter(l=>l.s!='ok'&&l.s!='idle').length;
+  const inc=S.incidents||[];
+  const nActive=S.active_incident_count??(S.active_incidents||[]).length;
+  $('status').textContent=(S.status||'-')+(nActive>1?` · ${nActive} insiden aktif`:'');
+  $('status').style.color=/CRIT/i.test(S.status)?'var(--r)':/NORMAL/i.test(S.status)?'var(--g)':'var(--y)';
+  $('path').textContent='Jalur aktif: '+(S.active_path||'-');
+  $('diag').textContent=S.diagnosis||'Normal';
+  $('conf').textContent=`Rekomendasi: ${S.recommended_action||'NONE'} · keyakinan ${Math.round((S.confidence||0)*100)}%`;
+  const p=S.pending_approval;$('pend').hidden=!p;
+  if(p){let e=+p.expires_at;if(e<1e11)e*=1000;
+    const nPend=(S.pending_approvals||[]).length;
+    $('ptext').textContent=`Butuh persetujuan: ${p.action} ${JSON.stringify(p.params||{})}`+(e?` (${Math.max(0,Math.round((e-Date.now())/1000))} dtk)`:'')+(nPend>1?` · +${nPend-1} approval lain menunggu`:'')}
+  $('donut').innerHTML=`<svg viewBox="0 0 200 110" style="max-width:220px;margin:auto"><circle cx="100" cy="55" r="42" fill="none" stroke="#ff4d5e" stroke-width="12"/><circle cx="100" cy="55" r="42" fill="none" stroke="#34d058" stroke-width="12" pathLength="5" stroke-dasharray="${ok} 5" transform="rotate(-90 100 55)"/><text x="100" y="62" style="font-size:22px">${ok}</text></svg><p>Sehat ${ok} · Bermasalah ${bad}</p>`;
+  $('acts').innerHTML=(S.active_actions||[]).map(a=>`<p>${esc(a.action)} ${esc(JSON.stringify(a.params||{}))}</p>`).join('')||'Tidak ada.';
+  $('h_lat').textContent=`Latensi (ms) · ${S.latency_ms??'-'}`;
+  $('h_pps').textContent=`Paket per detik ke server · ${S.pps??'-'}`;
+  chart('latency_ms','#ffb020');chart('pps','#34d058');
+  const ev=(S.events&&S.events.length)?S.events:inc.map(i=>({waktu:i.waktu,type:i.jenis,pesan:`${i.aksi} → ${i.status}`}));
+  $('log').innerHTML=ev.slice(-30).reverse().map(e=>`<p>${esc(e.waktu||e.time)} <b>${esc(e.type||e.event)}</b> ${esc(e.pesan||e.message)}</p>`).join('')||'Belum ada kejadian.';
+  $('itab').innerHTML=table(['Waktu','Insiden','Penyebab','Aksi','Disetujui oleh','Status','MTTR'],[...inc].reverse().map(i=>[i.waktu,i.jenis,i.penyebab,i.aksi,i.approved_by,i.status,i.mttr==null?'-':(+i.mttr).toFixed(1)+' dtk']));
+  $('ltab').innerHTML=table(['Link','Interface','Latensi','Cost','Status'],L.map(([a,b,ia,ib],i)=>[a+'–'+b,ia+' ↔ '+(ib||'-'),links[i].lat==null?'-':links[i].lat+' ms',links[i].cost,NAME[links[i].s]]));
+  $('ntab').innerHTML=table(['Perangkat','Tipe','IP'],Object.entries(N).map(([n,v])=>[n,n[0]=='p'?'PC':n[0]=='r'?'Router':n=='sw1'?'Switch':'Server',v[2]||'-']));
+  draw(links);
+  if(sel!=null){const l=links[sel];$('detail').textContent=`${L[sel][0]}–${L[sel][1]}: ${NAME[l.s]}, latensi ${l.lat??'-'} ms, cost ${l.cost??'-'}`}
+}
+async function refresh(){
+  try{S=await(await fetch('/state.json',{cache:'no-store'})).json();render();$('live').textContent='Data langsung '+new Date().toLocaleTimeString('id-ID')}
+  catch(e){$('live').textContent='Tidak bisa membaca state. Cek dashboard.py.'}
+}
+async function act(path){
+  if(!S.pending_approval)return;
+  try{const d=await(await fetch(path,{method:'POST',body:String(S.pending_approval.id)})).json();
+    $('msg').textContent=d.ok?(path=='/approve'?'Persetujuan terkirim.':'Aksi diabaikan.'):'Gagal: '+d.error}
+  catch(e){$('msg').textContent='Gagal mengirim. Cek dashboard.py.'}
+  refresh();
+}
+$('ok').onclick=()=>act('/approve');$('no').onclick=()=>act('/dismiss');
+$('map').onclick=e=>{const g=e.target.closest('.hit');if(g){sel=+g.dataset.i;render()}};
+refresh();setInterval(refresh,2000);
+</script></body></html>

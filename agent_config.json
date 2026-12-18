@@ -1,0 +1,24 @@
+{
+  "interval_s": 2,
+  "verify_cycles": 4,
+  "max_attempts": 3,
+  "approval_wait_s": 15,
+  "restore_cycles": 15,
+  "latency_threshold_ms": 100,
+  "backup_latency_threshold_ms": 100,
+  "pps_flood_threshold": 20,
+  "hysteresis_pct": 20,
+  "cooldown_cycles": 10,
+  "action_ttl_cycles": 900,
+  "auto": [
+    "RAISE_COST",
+    "RESTORE_COST",
+    "RATE_LIMIT_IP",
+    "RATE_LIMIT_SUBNET"
+  ],
+  "manual": [
+    "BLOCK_IP",
+    "SET_OSPF_TIMER"
+  ],
+  "gemini_model": "gemini-3.8-flash"
+}

@@ -1,0 +1,57 @@
+# Hybrid Self-Healing Network - Tahap 1: topologi dasar
+# 3 router FRR (r1, r2, r3) + 4 host Alpine (pc1, pc2, pc3, pc4)
+# pc1/pc3/pc4 adalah komputer lab (10.0.1.2, 10.0.4.2, 10.0.5.2); pc2 server ujian 10.0.2.2
+# Jalur utama : pc1 - r1 - r3 - pc2
+# Jalur cadang : r1 - r2 - r3
+# IP ditetapkan di router-setup.sh, bukan di sini.
+
+name: shn
+
+topology:
+  kinds:
+    linux:
+      image: alpine:3.20
+    frr:
+      image: frrouting/frr:latest
+      daemons:
+        - ospfd
+        - bfdd
+
+  nodes:
+    r1:
+      kind: frr
+    r2:
+      kind: frr
+    r3:
+      kind: frr
+
+    pc1:
+      kind: linux
+    pc2:
+      kind: linux
+    pc3:
+      kind: linux
+    pc4:
+      kind: linux
+
+  links:
+    # pc1 - r1 (10.0.1.0/24)
+    - endpoints: ["r1:eth1", "pc1:eth1"]
+
+    # pc3 - r1 (10.0.4.0/24, via r1 eth4)
+    - endpoints: ["r1:eth4", "pc3:eth1"]
+
+    # pc4 - r1 (10.0.5.0/24, via r1 eth5)
+    - endpoints: ["r1:eth5", "pc4:eth1"]
+
+    # pc2 - r3 (10.0.2.0/24)
+    - endpoints: ["r3:eth1", "pc2:eth1"]
+
+    # r1 - r3, jalur utama (10.0.13.0/30)
+    - endpoints: ["r1:eth2", "r3:eth2"]
+
+    # r1 - r2, jalur cadangan (10.0.12.0/30)
+    - endpoints: ["r1:eth3", "r2:eth1"]
+
+    # r2 - r3, jalur cadangan (10.0.23.0/30)
+    - endpoints: ["r2:eth2", "r3:eth3"]

@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.log
+clab-shn/
+agent_state.json
+agent_events.jsonl
+approvals.json
+.reset
+.reset.done
+.env
+knowledge.db
+agent.pid
+chaos_log.json
+agent_runtime.json
+agent.lock
+approvals.json.lock
+*.tmp
